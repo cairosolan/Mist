@@ -14,6 +14,10 @@ internal struct DrawOp
     public Font Font;
     public Color Color;
     public float Radius;
+
+    /// <summary>表格单元格标记：0 普通文字，1 单元格首段，2 同格同行的后续样式段，3 同格折行后的下一行。复制时据此拼接。</summary>
+    public byte Cell;
+
     public float Top => Y;
     public float Bottom => Y + H;
 }
@@ -309,10 +313,29 @@ internal sealed class Layouter
                 else if (align[c] == 'r') lx += avail - lw;
 
                 float ly = y + padV + li * lineH;
-                foreach (var t in line)
+                bool firstRun = true;
+                for (int k = 0; k < line.Count;)
                 {
-                    AddText(t.T, t.F, t.C, lx, ly, lineH);
-                    lx += t.W;
+                    // 同字体同颜色的连续 token 合成一条文字指令，否则选中一个单元格会变成逐字切开
+                    var f0 = line[k].F;
+                    var c0 = line[k].C;
+                    var text = new System.Text.StringBuilder();
+                    float runW = 0;
+                    while (k < line.Count && ReferenceEquals(line[k].F, f0) && line[k].C == c0)
+                    {
+                        text.Append(line[k].T);
+                        runW += line[k].W;
+                        k++;
+                    }
+
+                    byte cellFlag = 0;
+                    if (firstRun) cellFlag = (byte)(li == 0 ? 1 : 3);
+                    else if (li == 0) cellFlag = 2;
+                    else cellFlag = 3;
+
+                    AddText(text.ToString(), f0, c0, lx, ly, lineH, cellFlag);
+                    lx += runW;
+                    firstRun = false;
                 }
             }
             x += colW[c];
@@ -492,10 +515,12 @@ internal sealed class Layouter
     private static bool IsNoLineStart(char c) => Array.IndexOf(NoLineStart, c) >= 0;
     private static bool IsNoLineEnd(string s) => s.Length > 0 && Array.IndexOf(NoLineEnd, s[s.Length - 1]) >= 0;
 
-    private void AddText(string text, Font f, Color c, float x, float y, float h)
+    private void AddText(string text, Font f, Color c, float x, float y, float h, byte cell = 0)
     {
         if (string.IsNullOrEmpty(text)) return;
-        _ops.Add(new DrawOp { Kind = OpKind.Text, Text = text, Font = f, Color = c, X = x, Y = y, H = h, W = 0 });
+        // W 必须记下来：命中测试、选区高亮、复制时的列间距判定都依赖它。
+        float w = _mg.MeasureString(text, f, PointF.Empty, Typo).Width;
+        _ops.Add(new DrawOp { Kind = OpKind.Text, Text = text, Font = f, Color = c, X = x, Y = y, H = h, W = w, Cell = cell });
     }
 
     private void AddFill(float x, float y, float w, float h, Color c, float r)

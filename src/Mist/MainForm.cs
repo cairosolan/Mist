@@ -335,6 +335,91 @@ public sealed class MainForm : Form
         catch { }
     }
 
+    /// <summary>Headless self-check for text hit-testing and table copy (used by --selftest).</summary>
+    public void SelfTest(string reportPath, int w = 1200, int h = 900)
+    {
+        var sb = new System.Text.StringBuilder();
+        ClientSize = new Size(w, h);
+        _scale = 1f;
+        _layout = null;
+        var layout = GetLayout(w, h);
+
+        int textOps = 0, zeroW = 0, cellOps = 0;
+        int firstCell = -1, lastCell = -1;
+        foreach (var (op, i) in layout.Ops.Select((o, i) => (o, i)))
+        {
+            if (op.Kind != OpKind.Text) continue;
+            textOps++;
+            if (op.W <= 0) zeroW++;
+            if (op.Cell != 0) { cellOps++; if (firstCell < 0) firstCell = i; lastCell = i; }
+        }
+        sb.AppendLine($"text ops = {textOps}, zero width = {zeroW}, table cell ops = {cellOps}");
+
+        // 命中测试：在每个表格文字块的中间取一点，应命中它自己
+        float dx = ContentLeft(w), dy = BarH - _scroll;
+        int hitOk = 0, hitBad = 0;
+        for (int i = firstCell; i >= 0 && i <= lastCell; i++)
+        {
+            var op = layout.Ops[i];
+            if (op.Kind != OpKind.Text) continue;
+            var p = new Point((int)MathF.Round(dx + op.X + op.W / 2f), (int)MathF.Round(dy + op.Y + op.H / 2f));
+            if (HitTextAt(p, out int ho, out _) && ho == i) hitOk++;
+            else { hitBad++; if (hitBad <= 3) sb.AppendLine($"  miss at op {i} '{op.Text}' probe=({p.X},{p.Y}) op=({op.X},{op.Y},{op.W},{op.H})"); }
+        }
+        sb.AppendLine($"table hit-test: ok = {hitOk}, miss = {hitBad}");
+
+        int bodyOk = 0, bodyBad = 0;
+        for (int i = 0; i < layout.Ops.Count; i++)
+        {
+            var op = layout.Ops[i];
+            if (op.Kind != OpKind.Text || op.Cell != 0) continue;
+            var p = new Point((int)MathF.Round(dx + op.X + op.W / 2f), (int)MathF.Round(dy + op.Y + op.H / 2f));
+            if (HitTextAt(p, out int ho, out _) && ho == i) bodyOk++;
+            else if (bodyBad++ < 3) sb.AppendLine($"  body miss at op {i} '{op.Text}'");
+        }
+        sb.AppendLine($"body hit-test: ok = {bodyOk}, miss = {bodyBad}");
+
+        sb.AppendLine("--- table ops (idx, cell, x, y, w, text) ---");
+        for (int i = firstCell; i >= 0 && i <= lastCell; i++)
+        {
+            var op = layout.Ops[i];
+            if (op.Kind != OpKind.Text) continue;
+            sb.AppendLine($"  {i} cell={op.Cell} x={op.X:F1} y={op.Y:F1} w={op.W:F1} '{op.Text}'");
+        }
+
+        if (firstCell >= 0)
+        {
+            _selAOp = firstCell; _selACh = 0;
+            _selBOp = lastCell; _selBCh = layout.Ops[lastCell].Text.Length;
+            string copied = SelectedText();
+            sb.AppendLine("--- copied (escaped) ---");
+            sb.AppendLine(copied.Replace("\t", "\\t").Replace("\n", "\\n\n"));
+            sb.AppendLine("--- tabs = " + copied.Count(c => c == '\t') + ", newlines = " + copied.Count(c => c == '\n'));
+            ClearSelection();
+        }
+
+        // 普通段落：从第一段文字到表格前一段，检查行间换行没被表格逻辑带坏
+        int pFirst = -1, pLast = -1;
+        for (int i = 0; i < layout.Ops.Count && (firstCell < 0 || i < firstCell); i++)
+        {
+            if (layout.Ops[i].Kind != OpKind.Text) continue;
+            if (pFirst < 0) pFirst = i;
+            pLast = i;
+        }
+        if (pFirst >= 0 && pLast > pFirst)
+        {
+            _selAOp = pFirst; _selACh = 0;
+            _selBOp = pLast; _selBCh = layout.Ops[pLast].Text.Length;
+            string para = SelectedText();
+            sb.AppendLine("--- paragraph copy (head) ---");
+            var head = para.Split('\n').Take(6);
+            foreach (var l in head) sb.AppendLine("  " + l);
+            ClearSelection();
+        }
+
+        File.WriteAllText(reportPath, sb.ToString(), System.Text.Encoding.UTF8);
+    }
+
     /// <summary>Render one frame to PNG (used by --dump for offline checks).</summary>
     public void DumpPreview(string outPath, int w, int h)
     {
@@ -529,7 +614,8 @@ public sealed class MainForm : Form
         foreach (var op in layout.Ops)
         {
             if (op.Bottom + dy < top) continue;
-            if (op.Top + dy > bottom) break;
+            // 表格单元格逐格输出，多行单元格会让 Y 回退，所以这里不能提前 break
+            if (op.Top + dy > bottom) continue;
 
             switch (op.Kind)
             {
@@ -703,7 +789,8 @@ public sealed class MainForm : Form
 
         if (e.Button == MouseButtons.Left && e.Y > BarH && _layout is not null)
         {
-            if (HitTextAt(e.Location, out int sop, out int sch))
+            // 命中文字本体，或者落在表格单元格的内边距上，都从这一点起选
+            if (HitTextAt(e.Location, out int sop, out int sch) || NearestTextAt(e.Location, out sop, out sch, Sc(28)))
             {
                 _selAOp = _selBOp = sop;
                 _selACh = _selBCh = sch;
@@ -949,8 +1036,8 @@ public sealed class MainForm : Form
         return false;
     }
 
-    /// <summary>拖出文字范围时的兜底：取同一行里水平距离最近的文字，按左右吸附到行首/行尾。</summary>
-    private bool NearestTextAt(Point p, out int opIdx, out int ch)
+    /// <summary>拖出文字范围时的兜底：取同一行里水平距离最近的文字，落在文内就按字符定位，否则吸附到行首/行尾。</summary>
+    private bool NearestTextAt(Point p, out int opIdx, out int ch, float maxGap = float.MaxValue)
     {
         opIdx = -1; ch = 0;
         var layout = _layout;
@@ -972,10 +1059,11 @@ public sealed class MainForm : Form
             if (score < bestScore) { bestScore = score; best = i; }
         }
         if (best < 0) return false;
+        if (bestScore > maxGap) return false;
 
         var b = layout.Ops[best];
         opIdx = best;
-        ch = x <= b.X ? 0 : b.Text.Length;
+        ch = x <= b.X ? 0 : (x >= b.X + b.W ? b.Text.Length : CharIndexAt(b, x - b.X));
         return true;
     }
 
@@ -1022,6 +1110,8 @@ public sealed class MainForm : Form
 
         var sb = new System.Text.StringBuilder();
         float prevY = float.NaN, prevRight = 0;
+        float tableRowY = float.NaN;
+        byte prevCell = 0;
         for (int i = aOp; i <= bOp && i < layout.Ops.Count; i++)
         {
             var op = layout.Ops[i];
@@ -1032,16 +1122,55 @@ public sealed class MainForm : Form
 
             if (!float.IsNaN(prevY))
             {
-                if (op.Y != prevY)
+                if (op.Cell == 1)
                 {
-                    while (sb.Length > 0 && sb[^1] == ' ') sb.Length--;
-                    sb.Append('\n');
+                    if (float.IsNaN(tableRowY)) tableRowY = op.Y;   // 选区从表格中间开始时，先把当前行记下来
+                    if (prevCell == 0)
+                    {
+                        // 从普通段落进入表格
+                        if (sb.Length > 0) sb.Append('\n');
+                    }
+                    else if (op.Y > tableRowY + 0.5f)
+                    {
+                        // 表格换行：先收尾上一行的制表符，再换行
+                        while (sb.Length > 0 && sb[^1] == '\t') sb.Length--;
+                        sb.Append('\n');
+                        tableRowY = op.Y;
+                    }
+                    else sb.Append('\t');              // 同一行的下一个单元格
                 }
-                else if (op.X - prevRight > 3f) sb.Append('\t');   // 表格单元格之间用制表符
+                else if (op.Cell == 2)
+                {
+                    // 同一单元格内的不同样式段，直接接上
+                }
+                else if (op.Cell == 3)
+                {
+                    // 单元格内折行：接在同一格后面，行尾行首的空格只保留一个
+                    if (sb.Length > 0 && sb[^1] != ' ' && sb[^1] != '\t') sb.Append(' ');
+                }
+                else
+                {
+                    if (prevCell != 0)
+                    {
+                        // 表格结束，回到普通段落
+                        while (sb.Length > 0 && (sb[^1] == ' ' || sb[^1] == '\t')) sb.Length--;
+                        sb.Append('\n');
+                        tableRowY = float.NaN;
+                    }
+                    else if (op.Y != prevY)
+                    {
+                        while (sb.Length > 0 && sb[^1] == ' ') sb.Length--;
+                        sb.Append('\n');
+                    }
+                    else if (op.X - prevRight > Sc(6)) sb.Append(' ');   // 同一行里的并列文字（如列表标记）
+                }
             }
-            sb.Append(op.Text, from, to - from);
+            // 已经在空格上时，别把下一段开头的空格再叠一个
+            if (from < to && op.Text[from] == ' ' && sb.Length > 0 && sb[^1] == ' ') from++;
+            if (to > from) sb.Append(op.Text, from, to - from);
             prevY = op.Y;
             prevRight = op.X + op.W;
+            prevCell = op.Cell;
         }
         return sb.ToString();
     }

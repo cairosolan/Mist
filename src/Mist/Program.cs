@@ -12,7 +12,7 @@ internal static class Program
         Application.EnableVisualStyles();
         Application.SetCompatibleTextRenderingDefault(false);
 
-        int dumpAt = -1, themeIdx = -1;
+        int dumpAt = -1, themeIdx = -1, selftestAt = -1;
         float zoom = 0f;
         var files = new List<string>();
 
@@ -26,6 +26,7 @@ internal static class Program
                     if (i + 1 < args.Length) { IconDesign.Emit(args[i + 1]); i++; }
                     return;
                 case "--dump": dumpAt = i; break;
+                case "--selftest": selftestAt = i; break;
                 case "--opaque": DebugFlags.Opaque = true; break;
                 case "--nodwm": DebugFlags.NoDwm = true; break;
                 case "--gdi": DebugFlags.UseGdi = true; break;
@@ -54,6 +55,13 @@ internal static class Program
         {
             if (files.Count > 1 && File.Exists(files[1])) form.LoadDocument(files[1]);
             form.DumpPreview(files[0], 1000, 680);
+            return;
+        }
+
+        if (selftestAt >= 0 && files.Count > 0)
+        {
+            if (files.Count > 1 && File.Exists(files[1])) form.LoadDocument(files[1]);
+            form.SelfTest(files[0]);
             return;
         }
 

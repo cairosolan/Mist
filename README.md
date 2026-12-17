@@ -4,9 +4,9 @@ Windows 10/11 上的一个 Markdown 阅读器。C# + WinForms，单进程，自�
 
 A small Markdown reader for Windows. C# + WinForms, one process, ~200 KB framework-dependent build, no WebView.
 
-### [下载 Mist 1.0.0](https://github.com/cairosolan/Mist/releases/latest)
+### [下载 Mist 1.0.1](https://github.com/cairosolan/Mist/releases/latest)
 
-`Mist-1.0.0-win-x64-self-contained.zip`（47 MB）解压后双击 `Mist.exe` 就能用，不用另外装 .NET 运行时。机器上已经有 .NET 10 Desktop Runtime 的话，用 190 KB 的 `-framework-dependent` 版，启动更快。
+`Mist-1.0.1-win-x64-self-contained.zip`（47 MB）解压后双击 `Mist.exe` 就能用，不用另外装 .NET 运行时。机器上已经有 .NET 10 Desktop Runtime 的话，用 173 KB 的 `-framework-dependent` 版，启动更快。
 
 ![纯白主题](preview-pure-light.png)
 
